@@ -20,7 +20,7 @@ npm run dev                       # Vite dev server, open /display.html
 
 python3 -m venv .venv && .venv/bin/pip install -r service/requirements-dev.txt
 .venv/bin/uvicorn service.main:app --host 0.0.0.0 --port 8000
-.venv/bin/python -m pytest service/tests/   # 192/192 passing
+.venv/bin/python -m pytest service/tests/   # 200/200 passing
 ```
 
 Nothing here is stale or half-working — the whole engine layer is finished,
@@ -189,7 +189,8 @@ service/compose/          Replaces Phase 2's service/compose.py wholesale.
 (weather, calendar, f1, mufc, markets, milestone) plus a Claude
 `/compose/smart` endpoint. calendar, mufc, and markets each need
 something this session doesn't have: calendar OAuth/an ICS feed URL, a
-football data API key, a stock watchlist. Asked the user how to scope
+football data API key, a stock watchlist. (mufc was later built and then
+removed, replaced by a Buffalo Bills channel — see "bills replaced mufc" below.) Asked the user how to scope
 it; they chose infrastructure-only, then supplied what the other three
 needed as the conversation went on — a reference date for milestone
 (2025-11-08), coordinates for weather (40.304251, -74.776508), and f1
@@ -333,16 +334,11 @@ keeping as the fallback rather than deleting once Claude is wired in.
 
 ## Live scores take the whole board
 
-mufc and f1 poll every five minutes (`*/5`), and while a match or race is
+bills and f1 poll every five minutes (`*/5`), and while a game or race is
 actually running they post a **pinned** message — which is what "don't
 display anything else for the duration" means in this codebase, since
 `selection.py` already gives pinned exclusive hold.
 
-- **The live match is invisible to the endpoint that lists results.**
-  ESPN's bare team schedule only returns finished matches; a game in
-  progress appears only under `?fixture=true`, with `status.type.state ==
-  "in"` and a running clock. Using the per-league `scoreboard` endpoint
-  instead would have worked but would miss cup competitions.
 - **OpenF1's `/position` is a log of position changes, not a standings
   snapshot.** `_live_message` filters to `position<=3` and keeps the most
   recent record per place — the last time anyone took P1 is who holds P1.
@@ -351,7 +347,7 @@ display anything else for the duration" means in this codebase, since
   indefinitely, which is the exact failure mode the f1 countdown already
   demonstrated once.
 - **`scheduler._refresh_if_unchanged` is what makes 5-minute polling
-  survivable.** A scoreline sits unchanged for most of a match, so an
+  survivable.** A live reading sits unchanged for long stretches, so an
   identical poll bumps the existing row's expiry instead of superseding
   and re-inserting. Without it every cycle writes a new row whose
   `last_shown` is never-shown, which distorts the round-robin — and it
@@ -375,7 +371,7 @@ So expiry has to come from the message itself:
 - weather 4h, and its cron went from twice a day to every three hours
   (`15 7,10,13,16,19`). Twice a day was always going to show an afternoon
   reading at bedtime.
-- f1/mufc 3h (they poll hourly, so this rides out a couple of failures).
+- f1/bills 3h (they poll hourly, so this rides out a couple of failures).
 - milestone and holiday: midnight, since both are about *today*.
 
 Pick a span longer than the polling interval and shorter than the time it
@@ -458,32 +454,36 @@ Hindu, plus both Eids and Christmas.
   does. Worth copying: channel messages that never expire are what let
   f1's countdown sit on the board for a week.
 
-## mufc: ESPN's public API, no key after all
+## bills replaced mufc
 
-The build plan blocked this channel on a football-data.org key. It needs
-nothing — `site.api.espn.com` is free and keyless, like Open-Meteo and
-OpenF1 before it. Worth checking for the remaining channels too before
-asking for credentials.
+The mufc channel (Manchester United, ESPN soccer) was deleted at the
+user's request and replaced with `service/channels/bills.py` — Buffalo
+Bills countdown, results, and a pinned live score, same ESPN keyless site
+API family. mufc is recoverable from git history. The takeaway that
+outlived it: check whether a data source is free and keyless before asking
+the user for credentials — ESPN, like Open-Meteo and OpenF1, needed none.
 
-- **Two endpoints, not one.** The bare team schedule returns matches
-  *already played*; `?fixture=true` returns the ones to come. Neither
-  gives both, which is why `_events(fixtures=)` exists.
-- **Scores come back as `{"value": 2.0, "displayValue": "2"}`.**
-  `_score()` returns an `int`, deliberately: comparing the display
-  strings makes `"10" > "9"` False (a 10-9 win would have printed LOST),
-  and `str(2.0)` would have put "2.0" on the board.
-- **`countdown_parts()` in `base.py` is shared with f1** and exists
-  because both printed "1 DAYS". The unit gets a whole 22-column row, so
-  the plural is not cosmetic. Floors to the largest whole unit, matching
-  f1's existing convention.
-- **The fixture line names both sides** — "MUFC VS IPSWICH", not
-  "VS IPSWICH", which reads like half a sentence. VS/AT still carries
-  home or away. A long opponent that would push past 22 columns drops
-  *our* name rather than truncating theirs mid-word.
-- Team id 360 under `eng.1`; the team schedule spans every competition,
-  not just the league. `_US` matches on ESPN's `shortDisplayName`
-  ("Man United") — if that string ever changes, `_parse` returns None and
-  the channel goes quiet rather than posting something wrong.
+What differs from the soccer version, found by probing the live API:
+
+- **One endpoint answers everything.** The NFL team schedule returns
+  played, live and upcoming games together and ignores `?fixture=true`.
+  The soccer feed split them, which is why mufc needed `_events(fixtures=)`.
+- **It's split by `seasontype` instead** — 1 preseason, 2 regular season,
+  3 playoffs — and a bare request covers only one (it reported "Regular
+  Season" even while preseason games were listed). `_events()` fetches all
+  three and dedupes by event id, so a playoff game can't be invisible. A
+  failed fetch for one type returns `None` (see `get_json`) and the others
+  still count.
+- **Matched on `abbreviation == "BUF"`**, not `shortDisplayName` — mufc's
+  name match was the fragile part ("if that string ever changes the
+  channel goes quiet").
+- **The live label uses `status.type.shortDetail`** ("11:37 - 2nd",
+  "Halftime", "End of 1st"). `detail` spells it "11:37 - 2nd Quarter",
+  which overflows 22 columns once "LIVE " is prefixed. Checked against a
+  real in-progress game, not a guess.
+- **`TIED`, not `DREW`** — NFL games can end level.
+- The Bills' bye week needs no code: the countdown just reaches past it
+  to the next game (10-day horizon).
 
 ## Selection rotates; priority is a tie-break, not a ranking
 

@@ -5,8 +5,8 @@ tiles that flip through letters/numbers/colors one at a time to spell out a
 message, the same mechanism as an old airport departure board (this project
 replaces a $3,400 commercial one, a "Vestaboard," with a Raspberry Pi and a
 screen). See `flipboard-build-plan-v2.md` for the full plan — this repo
-covers **Phase 0** through **Phase 3**, plus 4 of 6 **Phase 4** channels
-(milestone, weather, f1, mufc), a holiday channel, and the
+covers **Phase 0** through **Phase 3**, plus 3 of 6 **Phase 4** channels
+(milestone, weather, f1), a Buffalo Bills channel, a holiday channel, and the
 scheduler/quiet-hours infrastructure they run on — see "Channels and quiet hours" below.
 
 If you just want to **put a message on a board someone else already set
@@ -126,7 +126,7 @@ service/                  FastAPI + SQLite. LAN only, no auth.
   messages.py              create_message(): shared by POST /message and channels;
                            validate_grid(): the POST /message/grid boundary check
   channels/                Scheduler + plugin interface + milestone/weather/f1/
-                           mufc/holiday
+                           bills/holiday
   web/compose.html         Phone-friendly posting form, no framework
   web/grid.html            Color grid designer — paint all 132 cells directly
   tests/                   192 pytest tests
@@ -646,15 +646,15 @@ Four of six are built, plus one that wasn't in the plan:
   anything worth posting — "race weekend" isn't a fixed schedule, so
   the cron is just a polling cadence.
 
-**Live scores.** mufc and f1 poll every five minutes. While a match or
-race is actually in progress they pin a live message — the running
-scoreline (`LIVE 77' / MUFC 4-1 IPSWICH`) or the current top three — so
+**Live scores.** bills and f1 poll every five minutes. While a game or race
+is actually in progress they pin a live message — the running scoreline
+(`LIVE 11:37 - 2ND / BILLS 10-6 PATRIOTS`) or the current top three — so
 the board shows that and nothing else until it finishes, then reverts to
 the normal rotation. Polls that find an unchanged score don't post again;
 they just keep the existing message alive.
-- **mufc** — countdown to the next Manchester United fixture, the
-  scoreline for a couple of days after one finishes, via ESPN's public
-  site API (free, keyless).
+- **bills** — countdown to the next Buffalo Bills game (preseason, regular
+  season or playoffs), the scoreline for a couple of days after one
+  finishes, via ESPN's public site API (free, keyless).
 - **holiday** — a greeting and a piece of colour-chip art on the day of
   thirteen festivals: Pongal, Holi, both Eids, Raksha Bandhan, Onam,
   Janmashtami, Ganesh Chaturthi, Navratri, Durga Puja, Dussehra, Diwali
@@ -669,8 +669,7 @@ they just keep the existing message alive.
 
 calendar and markets aren't built — each needs something this repo
 doesn't have on its own: calendar OAuth or an ICS feed URL, or a stock
-watchlist. mufc was on that list too, on the assumption it needed a
-football-data.org key; ESPN's public API turned out to need nothing.
+watchlist.
 
 Quiet hours is fully wired regardless of which channels exist:
 `service/config.py`'s `is_quiet_hours()` (8:00pm–7:00am, the
