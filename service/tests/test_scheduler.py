@@ -253,3 +253,101 @@ def test_a_changed_scoreline_does_insert(conn, monkeypatch):
         "SELECT COUNT(*) AS n FROM messages WHERE source = 'mufc' AND expires_at IS NULL"
     ).fetchone()
     assert live["n"] == 1  # the old one was superseded, the new one stands
+
+
+# --- a channel that posts several messages at once ----------------------
+
+
+def _batch_channel(*grids, expires_at=None):
+    return Channel(
+        name="vocab",
+        cron="5 7-19 * * *",
+        run=lambda: [ChannelMessage(grid=g, expires_at=expires_at) for g in grids],
+    )
+
+
+def _grid(first: int) -> list[int]:
+    return [first] + [0] * (ROWS * COLS - 1)
+
+
+def _live_ids(conn):
+    return [r["id"] for r in conn.execute(
+        "SELECT id FROM messages WHERE source = 'vocab' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id",
+        (time.time(),),
+    )]
+
+
+def test_a_batch_inserts_every_message_and_keeps_them_all_live(conn, monkeypatch):
+    # The ordinary supersede would expire each one as the next landed.
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3), _grid(4), _grid(5)))
+
+    assert len(_live_ids(conn)) == 5
+
+
+def test_an_unchanged_batch_does_not_reinsert(conn, monkeypatch):
+    # Hourly polls of a day's fixed words must be free.
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3), expires_at=time.time() + 3600))
+    first = _live_ids(conn)
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3), expires_at=time.time() + 7200))
+
+    assert _live_ids(conn) == first
+    assert conn.execute("SELECT COUNT(*) AS n FROM messages WHERE source = 'vocab'").fetchone()["n"] == 3
+
+
+def test_an_unchanged_batch_has_its_expiry_extended(conn, monkeypatch):
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2), expires_at=1_800_000_000.0))
+    run_channel(_batch_channel(_grid(1), _grid(2), expires_at=1_900_000_000.0))
+
+    expiries = {r["expires_at"] for r in conn.execute("SELECT expires_at FROM messages WHERE source = 'vocab'")}
+    assert expiries == {1_900_000_000.0}
+
+
+def test_a_changed_batch_replaces_the_old_one(conn, monkeypatch):
+    # Tomorrow's words must retire today's, not queue behind them.
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3)))
+    old = _live_ids(conn)
+    run_channel(_batch_channel(_grid(7), _grid(8), _grid(9)))
+    new = _live_ids(conn)
+
+    assert len(new) == 3
+    assert not set(old) & set(new)
+
+
+def test_a_batch_that_changes_size_replaces_the_old_one(conn, monkeypatch):
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3)))
+    run_channel(_batch_channel(_grid(1), _grid(2)))
+
+    assert len(_live_ids(conn)) == 2
+
+
+def test_an_empty_batch_posts_nothing_and_leaves_live_messages_alone(conn, monkeypatch):
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+
+    run_channel(_batch_channel(_grid(1), _grid(2)))
+    before = _live_ids(conn)
+    run_channel(Channel(name="vocab", cron="5 7-19 * * *", run=lambda: []))
+
+    assert _live_ids(conn) == before
+
+
+def test_a_batch_rotates_through_every_word(conn, monkeypatch):
+    # The point of the channel: the existing round-robin cycles all of them.
+    monkeypatch.setattr("service.channels.scheduler.is_quiet_hours", lambda: False)
+    monkeypatch.setattr("service.selection.is_quiet_hours", lambda: False)
+    run_channel(_batch_channel(_grid(1), _grid(2), _grid(3)))
+
+    selector = Selector()
+    shown = [selector.current(conn, force=True)["id"] for _ in range(6)]
+
+    assert set(shown) == set(_live_ids(conn))
+    assert shown[:3] == shown[3:], "should cycle in a fixed order, not repeat one word"

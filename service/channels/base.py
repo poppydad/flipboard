@@ -66,4 +66,6 @@ class ChannelMessage:
 class Channel:
     name: str
     cron: str  # APScheduler crontab expression, e.g. "30 6,16 * * *" for 6:30am and 4pm
-    run: Callable[[], Optional[ChannelMessage]]
+    # A list posts several messages at once (e.g. vocab's five words), all
+    # live together and replaced together. See scheduler._refresh_batch_if_unchanged.
+    run: Callable[[], Optional[ChannelMessage | list[ChannelMessage]]]

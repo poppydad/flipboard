@@ -33,3 +33,21 @@ def get_json(url: str, **params: object) -> dict | list | None:
             return json.load(resp)
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
         return None
+
+
+# Some feed hosts (TheFreeDictionary, notably) answer 403 to urllib's default
+# "Python-urllib/x.y" agent while serving the identical URL to anything that
+# names itself. Being identifiable is also just polite for an hourly poll.
+_USER_AGENT = "flipboard/1.0 (home display; hourly feed poll)"
+
+
+def get_text(url: str) -> str | None:
+    """GETs a URL and returns the body as text, or None on any failure —
+    the same "nothing to post this cycle" contract as `get_json`, for feeds
+    that are XML rather than JSON."""
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=10, context=_SSL_CONTEXT) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None

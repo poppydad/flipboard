@@ -89,6 +89,37 @@ def _refresh_if_unchanged(conn, channel: Channel, message, now: float) -> bool:
     return True
 
 
+def _refresh_batch_if_unchanged(conn, messages: list, channel: Channel, now: float) -> bool:
+    """The batch counterpart of `_refresh_if_unchanged`: if the channel's
+    live rows are exactly this set of grids, in order, extend their expiry
+    and report that nothing needs inserting.
+
+    Needed because a batch channel can poll far more often than its content
+    changes (vocab's words are fixed for the whole day but it re-checks
+    hourly, so a restart or a missed 7am run heals itself). Without this
+    every poll would retire five rows and insert five identical ones,
+    resetting `last_shown` and reshuffling the rotation each hour.
+
+    Grid messages only — a `text` message can paginate into several rows,
+    which would break the row-per-message comparison (it just never matches
+    and falls through to a re-post, which is correct if wasteful).
+    """
+    rows = conn.execute(
+        "SELECT id, grid, pinned FROM messages "
+        "WHERE source = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id",
+        (channel.name, now),
+    ).fetchall()
+    if len(rows) != len(messages):
+        return False
+    for row, message in zip(rows, messages):
+        if message.grid is None or json.loads(row["grid"]) != message.grid or bool(row["pinned"]) != message.pinned:
+            return False
+    for row, message in zip(rows, messages):
+        conn.execute("UPDATE messages SET expires_at = ? WHERE id = ?", (message.expires_at, row["id"]))
+    conn.commit()
+    return True
+
+
 def run_channel(channel: Channel) -> None:
     """Runs one channel's job. Exposed at module level (not nested in
     start_scheduler) so it's directly unit-testable without spinning up
@@ -103,27 +134,33 @@ def run_channel(channel: Channel) -> None:
         logger.exception("channel %r raised, skipping this cycle", channel.name)
         return
 
-    if message is None:
+    if not message:
         return
+    batch = message if isinstance(message, list) else None
+    messages = batch if batch is not None else [message]
 
     conn = db.get_connection()
     try:
         now = time.time()
-        if _refresh_if_unchanged(conn, channel, message, now):
+        if batch is not None:
+            if _refresh_batch_if_unchanged(conn, batch, channel, now):
+                return
+        elif _refresh_if_unchanged(conn, channel, message, now):
             return
         superseded = _supersede(conn, channel.name, time.time())
         if superseded:
             logger.info("channel %r superseded %d previous message(s)", channel.name, superseded)
-        create_message(
-            conn,
-            source=channel.name,
-            text=message.text,
-            grid=message.grid,
-            priority=message.priority,
-            dwell_seconds=message.dwell_seconds,
-            expires_at=message.expires_at,
-            pinned=message.pinned,
-        )
+        for m in messages:
+            create_message(
+                conn,
+                source=channel.name,
+                text=m.text,
+                grid=m.grid,
+                priority=m.priority,
+                dwell_seconds=m.dwell_seconds,
+                expires_at=m.expires_at,
+                pinned=m.pinned,
+            )
     finally:
         conn.close()
 
