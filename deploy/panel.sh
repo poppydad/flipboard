@@ -16,7 +16,6 @@
 # truth here would be a second thing to get out of sync.
 
 POLL_SECONDS=30
-last=""
 
 while true; do
     brightness=$(curl -sf --max-time 5 http://localhost:8000/current \
@@ -32,9 +31,14 @@ while true; do
             *) want="on" ;;
         esac
 
-        if [ "$want" != "$last" ]; then
-            wlopm --"$want" '*' >/dev/null 2>&1 && last="$want"
-        fi
+        # Sent every poll, not only when the answer changes. It used to be
+        # remembered ("last") and sent on change, which assumed nothing else
+        # touches the panel — but kiosk.sh runs `wlopm --on` every time the
+        # browser (re)starts, so a restart during quiet hours lit the panel
+        # and this script, believing it was still off, never turned it back
+        # off. wlopm is idempotent and cheap; re-asserting heals that within
+        # one poll.
+        wlopm --"$want" '*' >/dev/null 2>&1
     fi
 
     sleep "$POLL_SECONDS"

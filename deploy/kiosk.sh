@@ -3,7 +3,7 @@
 # deploy/kiosk.service — see the note there about why this isn't in labwc's
 # autostart.
 #
-# Four things this has to get right, none of which Chromium does on its own:
+# Six things this has to get right, none of which Chromium does on its own:
 #
 #   1. Don't race the compositor. At boot this can start before labwc has
 #      created the Wayland socket; Chromium then exits immediately with
@@ -19,6 +19,15 @@
 #      suspended and normally resumes on the first user gesture — but this
 #      is a wall panel, so that gesture never comes and the flap clicks are
 #      silent forever. --autoplay-policy is what unblocks it.
+#   6. Don't ask the keyring for anything. On Linux, Chromium fetches its
+#      cookie-encryption key from the desktop keyring, and the keyring is
+#      locked under autologin (no password was typed to unlock it), so it
+#      raises an unlock prompt — on a wall panel nobody can see or answer it.
+#      Chromium then blocks *every* network request waiting for the cookie
+#      store: the tab sat on "Loading..." for eight days while the service
+#      next to it was perfectly healthy, and data: / file: pages (which
+#      don't touch cookies) still rendered, which made it look like
+#      anything but this. --password-store=basic skips the keyring.
 
 URL="http://localhost:8000/display.html"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -51,6 +60,7 @@ exec chromium \
     --disable-session-crashed-bubble \
     --disable-features=Translate \
     --autoplay-policy=no-user-gesture-required \
+    --password-store=basic \
     --check-for-update-interval=31536000 \
     --user-data-dir="$HOME/.config/flipboard-kiosk" \
     "$URL"

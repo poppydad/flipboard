@@ -20,7 +20,7 @@ npm run dev                       # Vite dev server, open /display.html
 
 python3 -m venv .venv && .venv/bin/pip install -r service/requirements-dev.txt
 .venv/bin/uvicorn service.main:app --host 0.0.0.0 --port 8000
-.venv/bin/python -m pytest service/tests/   # 200/200 passing
+.venv/bin/python -m pytest service/tests/   # 379/379 passing
 ```
 
 Nothing here is stale or half-working — the whole engine layer is finished,
@@ -485,6 +485,80 @@ What differs from the soccer version, found by probing the live API:
 - The Bills' bye week needs no code: the countdown just reaches past it
   to the next game (10-day horizon).
 
+## The vocab channel and batch posting
+
+Five words a day, each its own card, all live at once so the existing
+round-robin cycles through them. `service/channels/vocab.py` (channel, card
+layout, selection, fallback list) and `vocab_feeds.py` (the three feeds).
+
+- **Words come live from three keyless feeds**, found by probing: Merriam-
+  Webster's word-of-the-day RSS (last 10; a namespaced `shortdef` per item),
+  TheFreeDictionary's (last 3; `Definition: (noun) ...`) and Wordsmith.org's
+  (today only; `noun: ...`). The five shown are the five *most recently
+  published* across them — three new words a day, so a typical day is
+  today's three plus yesterday's newest two, and each word is seen for about
+  two days. Everything else probed was unusable from a script: dictionary.com,
+  Collins, Learner's, Macmillan and TFD's image host sit behind Cloudflare
+  (403), dictionaryapi.dev too, Cambridge/Oxford/Vocabulary.com have no feed.
+  Wiktionary's feed works but ships styled HTML instead of a definition, so
+  it was left out rather than scraped.
+- **TheFreeDictionary 403s Python's default User-Agent** while serving the
+  same URL to anything that names itself — `http.get_text()` sends a
+  descriptive one. It looked exactly like "the host is down" until curl with
+  a different `-A` worked.
+- **MW buries the part of speech in running text**, after the pronunciation
+  (`is: vocation  \voh-KAY-shun\ noun  Vocation can ...`), so it's pulled
+  out with a regex. An unrecognised label is left blank rather than guessed;
+  the footer then reads "3 OF 5" instead of "N - 3 OF 5".
+- **The baked-in list of 100 is the fallback, not the source.** It fills any
+  slot the feeds can't — all hosts down, a feed changing shape, a cold start
+  with no network — so the board never has fewer than five. A word also in
+  the live set is skipped, not shown twice.
+- **`vocab_feeds._last_good` is what stops the five flapping.** Each source
+  keeps its last successful result in memory, and a source that fails one
+  hourly poll contributes that instead of nothing. Without it, any one host
+  blinking changes the top five, and the scheduler would retire and re-post
+  the whole set that hour and again when it recovered. Lost on restart; a
+  restart with the network *also* down falls back to the baked list until a
+  feed answers, then swaps once.
+- **Feed definitions are trimmed to fit** three rows (`fit_definition`):
+  whole clauses split on ";" first, then a cut at a word boundary, never
+  leaving a dangling "of"/"the". Trailing periods are dropped to match the
+  baked entries. A word that is empty or over 22 columns after `normalize`
+  is skipped and the next one takes its slot.
+- **A channel's `run()` may return a list of `ChannelMessage`.** The
+  scheduler used to assume one live message per channel: `_supersede`
+  expires everything from that source before inserting, so five messages
+  posted one at a time would each retire the last. A list is posted as a
+  unit — supersede once, insert all — and the single-message path is
+  untouched.
+- **`_refresh_batch_if_unchanged` is what makes hourly polling free.**
+  Same idea as `_refresh_if_unchanged`, but compares the whole set of live
+  rows against the new grids, in order, and bumps every expiry if they
+  match. Without it each poll would retire five rows and insert five
+  identical ones, resetting `last_shown` and reshuffling the rotation.
+  This is also why the cron is hourly (`5 7-19`) rather than a single 7am
+  post: a restart or a missed run self-heals within the hour. All three
+  feeds publish before 7am Eastern, so the set is stable all day. Grid
+  messages only — a `text` message can paginate into several rows and
+  would never match, falling through to a (correct but wasteful) re-post.
+- **Cards are placed at literal rows** (word / blank / three definition
+  rows / footer), not vertically centred, so the word and "ADJ - 2 OF 5"
+  sit in the same spot on every card and only the definition varies. The
+  first draft had seven rows on a six-row board — `_place` silently drops
+  extras, so it would have lost the footer rather than erroring; the
+  render test catches it.
+- **`test_vocab.py` never touches the network.** An autouse fixture takes
+  every feed down, so the baked-list tests exercise the fallback; live
+  tests serve trimmed copies of the real documents through a `feeds`
+  fixture. The first live-wiring run did hit the real network (2.4s, and a
+  test failing because today's words weren't the baked ones).
+- **Priority 40, dwell 90s, not pinned.** Priority is only a tie-break
+  (see below), so vocab takes its turn rather than jumping weather or the
+  milestone. 90s is enough to read a definition and keeps five cards from
+  crowding the rest: with the other channels at 300s a full cycle is
+  roughly 27 minutes, about a quarter of it vocab.
+
 ## Selection rotates; priority is a tie-break, not a ranking
 
 Found on the live board. `_pick` used to sort by `(priority, last_shown)`,
@@ -563,9 +637,9 @@ deploy/
   works but is a code change you must remember to revert; a systemd
   drop-in at
   `~/.config/systemd/user/flipboard.service.d/quiet-hours-off.conf` is one
-  file to delete. **There is currently such a drop-in on the Pi** — remove
-  it and `systemctl --user daemon-reload && systemctl --user restart
-  flipboard` to restore the real 20:00–07:00 window.
+  file to delete (then `systemctl --user daemon-reload && systemctl --user
+  restart flipboard`). The one used for that first test has since been
+  removed — checked on the Pi 2026-09-26.
 - **Debugging gotcha that cost real time**: a manually-started uvicorn left
   over from earlier testing held :8000, so the systemd unit failed to bind
   and sat in `activating` with a climbing restart counter, while `curl
@@ -573,6 +647,44 @@ deploy/
   code. Symptoms were "the env override does nothing" and "the new static
   route 404s". `ss -lptn 'sport = :8000'` names the actual PID; check that
   before believing anything else.
+- **The board hung for eight days after a reboot, and nothing noticed.**
+  After a power cut on 2026-11-26 the kiosk tab sat on "Loading..." until
+  2026-12-04 while `flipboard.service`, the channels and `panel.sh` were all
+  healthy. Cause: Chromium fetches its cookie-encryption key from the
+  desktop keyring, the keyring is locked under autologin, and the unlock
+  prompt (`gcr-prompter`) is one nobody on a wall panel can answer — so
+  Chromium blocked *every* network request on the cookie store. Fixed with
+  `--password-store=basic` in `kiosk.sh`. What made it slow to find:
+  `data:`/`file:` URLs (no cookies) rendered fine, a fresh profile hung
+  identically (so not corruption), and the NetLog showed the request
+  stopping right after `COMPUTED_PRIVACY_MODE` with nothing after it.
+  Headless Chromium on the Pi with `--dump-dom` is the quick repro:
+  0 bytes without the flag, the page with it.
+- **How to tell the page is alive: count polls per client port.** uvicorn
+  logs every `GET /current`. The page polls every 5s on one keep-alive
+  connection (one port, ~12/min); `panel.sh` polls every 30s with curl
+  (a new port each time). 2880 hits/day with no repeated port means only
+  `panel.sh` is talking — the page is dead.
+- **`service/watchdog.py` now catches that.** `/current` records the last
+  poll from loopback that isn't curl; a 60s scheduler job restarts
+  `kiosk.service` if the page has been silent 120s. Only outside quiet hours
+  — the page keeps polling with the panel off, so detection works at night,
+  but a restart lights the panel (kiosk.sh's `wlopm --on`), so a page that
+  dies overnight is restarted at 07:00. At most one restart per 10 minutes,
+  so a fault a restart can't fix doesn't become a restart loop. Enabled by
+  `FLIPBOARD_KIOSK_WATCHDOG=on` in `deploy/flipboard.service` (off on dev
+  laptops). Verified live: renderers frozen with `kill -STOP`, service
+  logged "hasn't polled /current for 149s; restarting kiosk", new browser
+  polling within seconds.
+- **`panel.sh` re-asserts the panel state every poll.** It used to remember
+  the last state and only send on change, so any kiosk restart in quiet
+  hours (kiosk.sh turns the panel on) left the hallway lit all night.
+- **To look at the board at night without waking anyone**: mute first
+  (`wpctl set-mute @DEFAULT_AUDIO_SINK@ 1`), then
+  `POST /settings/quiet-hours {"snooze": true}`; to undo, cancel the snooze,
+  wait ~10s (two renderer polls, so the page has applied gain 0), *then*
+  unmute. `grim` screenshots the Pi's framebuffer, but only while the
+  output is on.
 - **Phones should use `http://raspberrypi.local:8000/compose`**, not the
   IP — mDNS, so it survives a DHCP change. `compose.html` carries
   `apple-mobile-web-app-*` meta tags and `/icon.png` (a 478-byte PNG

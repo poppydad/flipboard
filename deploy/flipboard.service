@@ -20,6 +20,9 @@ ExecStart=%h/flipboard/.venv/bin/uvicorn service.main:app --host 0.0.0.0 --port 
 Restart=on-failure
 RestartSec=2
 
+# Restart the kiosk browser if the board page stops polling (service/watchdog.py).
+Environment=FLIPBOARD_KIOSK_WATCHDOG=on
+
 # Uncomment to force the board to stay lit through the 20:00-07:00 quiet-hours
 # window (see service/config.py). Restart the unit after changing this.
 # Environment=FLIPBOARD_QUIET_HOURS=off

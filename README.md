@@ -6,7 +6,7 @@ message, the same mechanism as an old airport departure board (this project
 replaces a $3,400 commercial one, a "Vestaboard," with a Raspberry Pi and a
 screen). See `flipboard-build-plan-v2.md` for the full plan — this repo
 covers **Phase 0** through **Phase 3**, plus 3 of 6 **Phase 4** channels
-(milestone, weather, f1), a Buffalo Bills channel, a holiday channel, and the
+(milestone, weather, f1), a Buffalo Bills channel, a holiday channel, a vocab channel, and the
 scheduler/quiet-hours infrastructure they run on — see "Channels and quiet hours" below.
 
 If you just want to **put a message on a board someone else already set
@@ -126,7 +126,7 @@ service/                  FastAPI + SQLite. LAN only, no auth.
   messages.py              create_message(): shared by POST /message and channels;
                            validate_grid(): the POST /message/grid boundary check
   channels/                Scheduler + plugin interface + milestone/weather/f1/
-                           bills/holiday
+                           bills/holiday/vocab
   web/compose.html         Phone-friendly posting form, no framework
   web/grid.html            Color grid designer — paint all 132 cells directly
   tests/                   192 pytest tests
@@ -294,7 +294,12 @@ systemctl --user status flipboard     # is it up?
 systemctl --user restart flipboard    # after a config or code change
 journalctl --user -u flipboard -f     # live logs
 ss -lptn 'sport = :8000'              # what is actually holding the port
+journalctl --user -u flipboard | grep watchdog   # did it have to restart the browser?
 ```
+
+If the board page ever stops asking for updates (it hung once for eight
+days — see `deploy/kiosk.sh`), the service restarts the kiosk browser by
+itself after two minutes of silence, outside quiet hours.
 
 **Forcing the board to stay lit through quiet hours** (for a demo, or
 while setting things up in the evening) — the service reads
@@ -655,6 +660,15 @@ they just keep the existing message alive.
 - **bills** — countdown to the next Buffalo Bills game (preseason, regular
   season or playoffs), the scoreline for a couple of days after one
   finishes, via ESPN's public site API (free, keyless).
+- **vocab** — five words a day, one card each (word, definition, "2 OF 5"),
+  all live together so the board's normal rotation keeps cycling through
+  them until midnight. The words come live from three free, keyless daily
+  feeds — Merriam-Webster, TheFreeDictionary and Wordsmith.org — as the five
+  most recently published, so a typical day is three new words plus the
+  newest two from yesterday. If a feed is down the slot is filled from a
+  baked-in list of 100 in `service/channels/vocab.py`, so the board always
+  has five. Re-checks hourly from 7:05am, so a restart or a missed run
+  fills the board by the next hour.
 - **holiday** — a greeting and a piece of colour-chip art on the day of
   thirteen festivals: Pongal, Holi, both Eids, Raksha Bandhan, Onam,
   Janmashtami, Ganesh Chaturthi, Navratri, Durga Puja, Dussehra, Diwali

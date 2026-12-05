@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -31,7 +31,7 @@ from .config import (
 )
 from .messages import create_message, validate_grid
 from .selection import Selector
-from . import settings
+from . import settings, watchdog
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 # `npm run build` output. Present on the Pi (and any machine that has run the
@@ -50,7 +50,9 @@ async def lifespan(_app: FastAPI):
         settings.load(conn)
     finally:
         conn.close()
-    start_scheduler()
+    scheduler = start_scheduler()
+    if watchdog.ENABLED:
+        scheduler.add_job(watchdog.check, "interval", seconds=watchdog.CHECK_SECONDS, id="kiosk-watchdog")
     yield
     stop_scheduler()
 
@@ -104,7 +106,8 @@ def _row_to_out(row, pages: int = 1) -> MessageOut:
 
 
 @app.get("/current")
-def get_current():
+def get_current(request: Request):
+    watchdog.note_poll(request.client.host if request.client else None, request.headers.get("user-agent"))
     conn = db.get_connection()
     try:
         row = selector.current(conn)
